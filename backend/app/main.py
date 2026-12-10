@@ -40,14 +40,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth_router)
-app.include_router(catalogs_router)
-app.include_router(videos_router)
-app.include_router(processing_router)
-app.include_router(transcripts_router)
-app.include_router(lectures_router)
-app.include_router(quiz_router)
-app.include_router(search_router)
+app.include_router(auth_router, prefix="/api")
+app.include_router(catalogs_router, prefix="/api")
+app.include_router(videos_router, prefix="/api")
+app.include_router(processing_router, prefix="/api")
+app.include_router(transcripts_router, prefix="/api")
+app.include_router(lectures_router, prefix="/api")
+app.include_router(quiz_router, prefix="/api")
+app.include_router(search_router, prefix="/api")
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -64,21 +64,12 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_frontend(full_path: str):
-        api_prefixes = {
-            "auth",
-            "catalogs",
-            "videos",
-            "processing",
-            "transcripts",
-            "lectures",
-            "quiz",
-            "search",
-        }
+        # API misses must remain JSON 404s; every other path can be a SPA route.
         first_segment = full_path.split("/", 1)[0]
-        if first_segment in api_prefixes:
+        if first_segment == "api":
             raise HTTPException(status_code=404, detail="API route not found")
 
-        requested_path = FRONTEND_DIST / full_path
-        if full_path and requested_path.is_file():
+        requested_path = (FRONTEND_DIST / full_path).resolve()
+        if full_path and requested_path.is_relative_to(FRONTEND_DIST.resolve()) and requested_path.is_file():
             return FileResponse(requested_path)
         return FileResponse(FRONTEND_DIST / "index.html")

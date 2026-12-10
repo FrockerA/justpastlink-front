@@ -23,11 +23,15 @@ import type {
   Catalog,
 } from '@/types';
 
+// Accept either a backend origin or an explicit /api URL in existing env files.
+const configuredApiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const apiBaseUrl = configuredApiUrl.endsWith('/api') ? configuredApiUrl : `${configuredApiUrl}/api`;
+
 // Create axios instance
 const apiClient: AxiosInstance = axios.create({
   // Default to same-origin requests (works when FastAPI serves the built frontend).
   // In dev, Vite's `server.proxy` forwards these to the backend.
-  baseURL: import.meta.env.VITE_API_URL || '',
+  baseURL: apiBaseUrl,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -62,7 +66,7 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiError>) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && error.config?.url !== '/auth/login') {
       localStorage.removeItem('access_token');
       window.location.href = '/login';
     }

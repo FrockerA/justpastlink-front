@@ -15,9 +15,9 @@ def test_catalog_routes_are_registered():
 
     paths = {route.path for route in app.routes}
 
-    assert "/catalogs" in paths
-    assert "/catalogs/{catalog_id}" in paths
-    assert "/catalogs/{catalog_id}/lectures/{video_id}" in paths
+    assert "/api/catalogs" in paths
+    assert "/api/catalogs/{catalog_id}" in paths
+    assert "/api/catalogs/{catalog_id}/lectures/{video_id}" in paths
 
 
 def test_catalog_name_is_trimmed_and_normalized():
