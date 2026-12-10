@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -55,6 +56,10 @@ def _ydl_options(output_template: str | None = None, quiet: bool = True) -> dict
         "no_warnings": quiet,
         "noplaylist": True,
     }
+    # YouTube challenge solving needs an explicitly enabled JS runtime.
+    node_runtime = shutil.which("node")
+    if node_runtime:
+        opts["js_runtimes"] = {"node": {"path": node_runtime}}
     if output_template:
         opts.update(
             {

@@ -6,13 +6,15 @@ from dotenv import load_dotenv
 
 # Always load the backend env file regardless of the current working directory.
 ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(dotenv_path=str(ENV_PATH), override=True)
+load_dotenv(dotenv_path=str(ENV_PATH), override=False)
 logger = logging.getLogger(__name__)
 
 
 class Settings:
     def __init__(self) -> None:
         self.database_url = self._get_env("DATABASE_URL")
+        self.qwen_model = self._get_env("QWEN_MODEL", "qwen3.8-flash").strip()
+        self.qwen_enable_thinking = self._get_bool("QWEN_ENABLE_THINKING", False)
         self.secret_key = self._get_env("SECRET_KEY", "change-me-in-production")
         if self.secret_key == "change-me-in-production":
             logger.warning(
@@ -22,7 +24,7 @@ class Settings:
         self.access_token_expire_minutes = int(
             self._get_env("ACCESS_TOKEN_EXPIRE_MINUTES", "60")
         )
-        self.redis_url = self._get_env("REDIS_URL", "redis://localhost:6379/0")
+        self.redis_url = self._get_env("REDIS_URL", "redis://127.0.0.1:6379/0")
         self.celery_broker_url = self._get_env("CELERY_BROKER_URL", self.redis_url)
         self.celery_result_backend = self._get_env("CELERY_RESULT_BACKEND", self.redis_url)
         self.processing_queue_name = self._get_env("PROCESSING_QUEUE_NAME", "video-processing")

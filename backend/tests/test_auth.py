@@ -13,8 +13,8 @@ def test_auth_routes_are_registered():
 
     paths = {route.path for route in app.routes}
 
-    assert "/auth/register" in paths
-    assert "/auth/login" in paths
-    assert "/auth/me" in paths
-    assert "/auth/me/email" in paths
-    assert "/auth/me/password" in paths
+    assert "/api/auth/register" in paths
+    assert "/api/auth/login" in paths
+    assert "/api/auth/me" in paths
+    assert "/api/auth/me/email" in paths
+    assert "/api/auth/me/password" in paths

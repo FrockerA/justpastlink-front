@@ -114,3 +114,9 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 cython_debug/
+
+# Local Vercel links and pulled environment files
+.vercel/
+
+# Portable local tunnel binary
+.tools/

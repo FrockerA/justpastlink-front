@@ -1,5 +1,7 @@
 # justpastlink
 
+Windows PowerShell quick start, including Docker Engine in Ubuntu WSL: [RUNNING.md](RUNNING.md).
+
 Full-stack app split into two top-level workspaces:
 
 ```text
@@ -20,7 +22,7 @@ frontend/  React + Vite + TypeScript app
 Install these before first run:
 
 - Python 3.11 or 3.12
-- Node.js 20+ and npm
+- Node.js 22+ and npm (also used by yt-dlp for YouTube JavaScript challenges)
 - Docker Desktop, or local PostgreSQL + Redis
 - FFmpeg with `ffmpeg` and `ffprobe` available in PATH
 - A DashScope API key for Qwen generation
@@ -161,7 +163,7 @@ Frontend runs on:
 http://localhost:5173
 ```
 
-Vite proxies API routes to `http://localhost:8000`.
+Vite proxies `/api` requests to `http://127.0.0.1:8000`. Page routes such as `/videos` stay in the frontend.
 
 ## Processing Flow
 
@@ -182,9 +184,9 @@ When a user uploads a file or submits a YouTube link:
 
 ## Useful URLs
 
-- Processing status: `GET /processing/{video_id}/status`
-- Job diagnostics: `GET /processing/{video_id}/diagnostics`
-- Videos list: `GET /videos/`
+- Processing status: `GET /api/processing/{video_id}/status`
+- Job diagnostics: `GET /api/processing/{video_id}/diagnostics`
+- Videos list: `GET /api/videos/`
 
 ## Common Problems
 

@@ -2,134 +2,53 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { RichTextBlock } from '@/components/content/RichTextBlock';
+import { LectureView } from '@/components/content/LectureView';
+import { QuizView } from '@/components/content/QuizView';
 import { ArrowLeft, Loader2 } from 'lucide-react';
-import { getApiErrorDetail, lecturesApi, processingApi, quizApi } from '@/lib/api';
-import type { Lecture, QuizQuestion } from '@/types';
+import { getApiErrorDetail, processingApi } from '@/lib/api';
 
 export function VideoResultPage() {
   const { videoId } = useParams<{ videoId: string }>();
   const navigate = useNavigate();
-
-  const parsedVideoId = videoId ? Number.parseInt(videoId, 10) : null;
-  const hasInvalidVideoId = !parsedVideoId;
-
-  const [status, setStatus] = useState('loading');
-  const [lecture, setLecture] = useState<Lecture | null>(null);
-  const [quiz, setQuiz] = useState<QuizQuestion[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const parsedVideoId = Number(videoId);
+  const validId = Number.isInteger(parsedVideoId) && parsedVideoId > 0;
+  const [result, setResult] = useState({ videoId: 0, status: 'loading', lectureReady: false, quizReady: false, error: '' });
 
   useEffect(() => {
-    if (hasInvalidVideoId) {
-      return;
-    }
-
-    const intervalIdRef: { current?: number } = {};
-
-    const loadResult = async () => {
+    if (!validId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
       try {
-        const processing = await processingApi.getStatus(parsedVideoId);
-        setStatus(processing.video_status);
-
-        if (processing.video_status === 'failed' || processing.video_status === 'error') {
-          setError('Video processing failed');
-          if (intervalIdRef.current) window.clearInterval(intervalIdRef.current);
-          return;
-        }
-
-        if (processing.lecture_ready && processing.quiz_ready) {
-          const [lectureData, quizData] = await Promise.all([
-            lecturesApi.getLecture(parsedVideoId),
-            quizApi.getQuestionsByVideo(parsedVideoId),
-          ]);
-
-          setLecture(lectureData);
-          setQuiz(quizData.questions);
-
-          if (intervalIdRef.current) window.clearInterval(intervalIdRef.current);
-        }
-      } catch (err) {
-        setError(getApiErrorDetail(err, 'Failed to load result'));
-        if (intervalIdRef.current) window.clearInterval(intervalIdRef.current);
+        const status = await processingApi.getStatus(parsedVideoId);
+        if (cancelled) return;
+        const failed = ['failed', 'error'].includes(status.video_status);
+        setResult({ videoId: parsedVideoId, status: status.video_status, lectureReady: status.lecture_ready,
+          quizReady: status.quiz_ready, error: failed ? 'Video processing failed. Available materials are shown below.' : '' });
+        if (!failed && !(status.lecture_ready && status.quiz_ready)) timer = setTimeout(load, 3000);
+      } catch (error) {
+        if (!cancelled) setResult({ videoId: parsedVideoId, status: 'error', lectureReady: false, quizReady: false,
+          error: getApiErrorDetail(error, 'Failed to load result') });
       }
     };
+    void load();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [validId, parsedVideoId]);
 
-    loadResult();
-    intervalIdRef.current = window.setInterval(loadResult, 3000);
-
-    return () => {
-      if (intervalIdRef.current) window.clearInterval(intervalIdRef.current);
-    };
-  }, [hasInvalidVideoId, parsedVideoId]);
-
-  const visibleError = hasInvalidVideoId ? 'Invalid video id' : error;
-
-  return (
-    <MainLayout>
-      <div className="space-y-6">
-        <Button variant="ghost" className="-ml-4" onClick={() => navigate('/videos')}>
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back
-        </Button>
-
-        {visibleError && (
-          <Alert variant="destructive">
-            <AlertDescription>{visibleError}</AlertDescription>
-          </Alert>
-        )}
-
-        {!visibleError && !lecture && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Loader2 className="h-5 w-5 animate-spin" />
-                Video is processing...
-              </CardTitle>
-              <CardDescription>Current status: {status}</CardDescription>
-            </CardHeader>
-          </Card>
-        )}
-
-        {lecture && (
-          <>
-            <Card>
-              <CardHeader>
-                <CardTitle>{lecture.title || 'Lecture'}</CardTitle>
-                {lecture.summary && (
-                  <CardDescription>
-                    <RichTextBlock text={lecture.summary} dense />
-                  </CardDescription>
-                )}
-              </CardHeader>
-              <CardContent>
-                <RichTextBlock text={lecture.content} />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Quiz</CardTitle>
-                <CardDescription>{quiz.length} questions</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {quiz.map((q, index) => (
-                  <div key={`${index}-${q.question_text}`} className="rounded-lg border p-4">
-                    <p className="font-semibold">
-                      {index + 1}. {q.question_text}
-                    </p>
-                    <p>A. {q.option_a}</p>
-                    <p>B. {q.option_b}</p>
-                    <p>C. {q.option_c}</p>
-                    <p>D. {q.option_d}</p>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </>
-        )}
-      </div>
-    </MainLayout>
-  );
+  const current = result.videoId === parsedVideoId ? result : null;
+  const error = !validId ? 'Invalid video id' : current?.error;
+  return <MainLayout>
+    <div className="space-y-6">
+      <Button variant="ghost" className="-ml-4" onClick={() => navigate('/videos')}><ArrowLeft className="h-4 w-4 mr-2" /> Back to videos</Button>
+      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+      {!error && !(current?.lectureReady && current?.quizReady) && <Card><CardHeader>
+        <CardTitle className="flex items-center gap-2"><Loader2 className="h-5 w-5 animate-spin" /> {current?.lectureReady ? 'Your quiz is being prepared…' : 'Your learning materials are being prepared…'}</CardTitle>
+        <CardDescription>Current status: {current?.status ?? 'loading'}</CardDescription>
+      </CardHeader></Card>}
+      {current?.lectureReady && <LectureView key={parsedVideoId} videoId={parsedVideoId} />}
+      {current?.quizReady && <QuizView key={parsedVideoId} videoId={parsedVideoId} />}
+    </div>
+  </MainLayout>;
 }

@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLecture } from '@/hooks/useLecture';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { extractRichTextHeadings, RichTextBlock } from '@/components/content/RichTextBlock';
+import { extractDisplayText, extractRichTextHeadings, RichTextBlock } from '@/components/content/RichTextBlock';
 import { getApiErrorDetail, lecturesApi } from '@/lib/api';
 import type { LectureChatMessage } from '@/types';
 import { 
@@ -36,7 +35,10 @@ import {
   Bot,
   UserRound,
   Quote,
-  HelpCircle
+  HelpCircle,
+  Clock,
+  ArrowUpRight,
+  AlignLeft
 } from 'lucide-react';
 
 interface LectureViewProps {
@@ -60,6 +62,10 @@ function createChatMessageId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function readingScrollBehavior(): ScrollBehavior {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+}
+
 function normalizeSelectedText(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 1200);
 }
@@ -71,15 +77,22 @@ export function LectureView({
   searchField = '',
 }: LectureViewProps) {
   const { lecture, isLoading, error, fetchLecture, updateLecture } = useLecture(videoId);
-  const lectureContentRef = useRef<HTMLDivElement | null>(null);
-  const lectureScrollAreaRef = useRef<HTMLDivElement | null>(null);
+  const lectureContentRef = useRef<HTMLElement | null>(null);
+  const [readingElement, setReadingElement] = useState<HTMLElement | null>(null);
+  const contentsNavRef = useRef<HTMLElement | null>(null);
+  const setLectureContent = useCallback((node: HTMLElement | null) => {
+    lectureContentRef.current = node;
+    setReadingElement(node);
+  }, []);
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedTitle, setEditedTitle] = useState('');
   const [editedContent, setEditedContent] = useState('');
   const [editedSummary, setEditedSummary] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState('content');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState(searchField === 'summary' ? 'summary' : 'content');
   const [chatMessages, setChatMessages] = useState<LectureChatMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [isAsking, setIsAsking] = useState(false);
@@ -101,77 +114,100 @@ export function LectureView({
     [lecture?.content]
   );
 
-  useEffect(() => {
-    const viewport = lectureScrollAreaRef.current?.querySelector<HTMLDivElement>(
-      '[data-slot="scroll-area-viewport"]'
-    );
-    if (!viewport) {
-      return;
-    }
+  const wordCount = useMemo(() => extractDisplayText(lecture?.content ?? '').split(/\s+/).filter(Boolean).length, [lecture?.content]);
+  const readingMinutes = Math.max(1, Math.ceil(wordCount / 200));
+  const chapterCount = lectureHeadings.filter((heading) => heading.level <= 2).length;
+  const summaryMinutes = Math.max(1, Math.ceil(summaryText.split(/\s+/).filter(Boolean).length / 200));
 
+  const changeTab = (tab: string) => {
+    setActiveTab(tab);
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ block: 'start', behavior: readingScrollBehavior() }));
+  };
+
+  useEffect(() => {
+    // Radix mounts tab content after the loading render. Bind to the actual
+    // article node so a temporarily empty ref cannot disable tracking forever.
+    if (activeTab !== 'content' || !readingElement) return;
+    let frame = 0;
+    let scrollRoot: HTMLElement | null = readingElement.parentElement;
+    while (scrollRoot && !/(auto|scroll)/.test(getComputedStyle(scrollRoot).overflowY)) {
+      scrollRoot = scrollRoot.parentElement;
+    }
+    const scrollTarget = scrollRoot ?? window;
+    const headings = lectureHeadings.map((heading) => document.getElementById(heading.id)).filter((node): node is HTMLElement => node !== null);
     const updateReadingPosition = () => {
-      const maxScroll = viewport.scrollHeight - viewport.clientHeight;
-      const nextProgress = maxScroll <= 0 ? 100 : Math.round((viewport.scrollTop / maxScroll) * 100);
-      setReadingProgress(Math.min(100, Math.max(0, nextProgress)));
-
-      let nextActiveHeading = lectureHeadings[0]?.id ?? '';
-      for (const heading of lectureHeadings) {
-        const element = document.getElementById(heading.id);
-        if (element && element.offsetTop <= viewport.scrollTop + 72) {
-          nextActiveHeading = heading.id;
-        }
+      const rect = readingElement.getBoundingClientRect();
+      const viewportTop = scrollRoot?.getBoundingClientRect().top ?? 0;
+      const viewportHeight = scrollRoot?.clientHeight ?? window.innerHeight;
+      const readingLine = viewportTop + Math.min(160, viewportHeight * 0.25);
+      const viewportBottom = viewportTop + viewportHeight;
+      const distance = rect.height - (viewportBottom - readingLine);
+      const progress = distance > 0 ? (readingLine - rect.top) / distance : (rect.top <= readingLine ? 1 : 0);
+      const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+      setReadingProgress(percent);
+      let current = headings[0]?.id ?? '';
+      for (const heading of headings) {
+        if (heading.getBoundingClientRect().top <= readingLine + 1) current = heading.id;
       }
-      setActiveHeadingId(nextActiveHeading);
+      if (percent === 100) current = headings.at(-1)?.id ?? current;
+      setActiveHeadingId(current);
     };
-
-    updateReadingPosition();
-    viewport.addEventListener('scroll', updateReadingPosition, { passive: true });
-
+    const scheduleUpdate = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(updateReadingPosition);
+    };
+    const resizeObserver = new ResizeObserver(scheduleUpdate);
+    resizeObserver.observe(readingElement);
+    if (scrollRoot) resizeObserver.observe(scrollRoot);
+    scheduleUpdate();
+    scrollTarget.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
-      viewport.removeEventListener('scroll', updateReadingPosition);
+      cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      scrollTarget.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
     };
-  }, [lectureHeadings]);
+  }, [lectureHeadings, activeTab, readingElement]);
 
   useEffect(() => {
-    if (!trimmedSearchQuery || !lecture) {
-      return;
+    const nav = contentsNavRef.current;
+    const current = nav?.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!nav || !current) return;
+    const navRect = nav.getBoundingClientRect();
+    const itemRect = current.getBoundingClientRect();
+    // Move only the contents list, never scroll the reader's page as a side effect.
+    if (nav.scrollHeight > nav.clientHeight) {
+      if (itemRect.top < navRect.top) nav.scrollTop += itemRect.top - navRect.top - 4;
+      else if (itemRect.bottom > navRect.bottom) nav.scrollTop += itemRect.bottom - navRect.bottom + 4;
     }
+    if (nav.scrollWidth > nav.clientWidth) {
+      if (itemRect.left < navRect.left) nav.scrollLeft += itemRect.left - navRect.left - 4;
+      else if (itemRect.right > navRect.right) nav.scrollLeft += itemRect.right - navRect.right + 4;
+    }
+  }, [activeHeadingId, activeTab]);
 
+  useEffect(() => {
+    if (!trimmedSearchQuery || !lecture) return;
     const timeoutId = window.setTimeout(() => {
-      if (highlightSummary) {
-        const summaryHit = summaryRef.current?.querySelector<HTMLElement>('[data-search-hit="true"]');
-        if (summaryHit) {
-          summaryHit.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          return;
-        }
-      }
-
-      const viewport = lectureScrollAreaRef.current?.querySelector<HTMLDivElement>(
-        '[data-slot="scroll-area-viewport"]'
-      );
-      const contentHit = lectureContentRef.current?.querySelector<HTMLElement>('[data-search-hit="true"]');
-
-      if (viewport && contentHit) {
-        viewport.scrollTo({
-          top: Math.max(contentHit.offsetTop - 120, 0),
-          behavior: 'smooth',
-        });
-      }
+      const container = highlightSummary ? summaryRef.current : lectureContentRef.current;
+      container?.querySelector<HTMLElement>('[data-search-hit="true"]')?.scrollIntoView({ block: 'center', behavior: readingScrollBehavior() });
     }, 150);
-
     return () => window.clearTimeout(timeoutId);
-  }, [contentHighlightQuery, highlightSummary, lecture, summaryHighlightQuery, trimmedSearchQuery]);
+  }, [highlightSummary, lecture, trimmedSearchQuery, activeTab]);
 
   const handleEdit = () => {
     if (lecture) {
       setEditedTitle(lecture.title ?? "");
       setEditedContent(lecture.content);
       setEditedSummary(lecture.summary ?? "");
+      setSaveError(null);
       setIsEditing(true);
     }
   };
 
   const handleSave = async () => {
+    setSaveError(null);
     setIsSaving(true);
     try {
       await updateLecture({
@@ -180,6 +216,8 @@ export function LectureView({
         summary: editedSummary,
       });
       setIsEditing(false);
+    } catch (error) {
+      setSaveError(getApiErrorDetail(error, 'Could not save the lecture. Please try again.'));
     } finally {
       setIsSaving(false);
     }
@@ -205,7 +243,7 @@ export function LectureView({
       content: cleanQuestion,
     };
 
-    setActiveTab('ask');
+    changeTab('ask');
     setChatMessages((messages) => [...messages, userMessage]);
     setAskError(null);
     setIsAsking(true);
@@ -269,19 +307,7 @@ export function LectureView({
   };
 
   const handleHeadingClick = (headingId: string) => {
-    const viewport = lectureScrollAreaRef.current?.querySelector<HTMLDivElement>(
-      '[data-slot="scroll-area-viewport"]'
-    );
-    const heading = document.getElementById(headingId);
-
-    if (!viewport || !heading) {
-      return;
-    }
-
-    viewport.scrollTo({
-      top: Math.max(heading.offsetTop - 16, 0),
-      behavior: 'smooth',
-    });
+    document.getElementById(headingId)?.scrollIntoView({ block: 'start', behavior: readingScrollBehavior() });
     setActiveHeadingId(headingId);
   };
 
@@ -347,184 +373,87 @@ export function LectureView({
 
   return (
     <>
-      <Card className="overflow-hidden">
-        <CardHeader className="border-b bg-muted/30">
-          <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-            <div className="min-w-0 space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="secondary" className="rounded-md">
-                  <Sparkles className="h-3 w-3" />
-                  AI lecture
-                </Badge>
-                {lecture.status && (
-                  <Badge variant="outline" className="rounded-md capitalize">
-                    {lecture.status}
-                  </Badge>
-                )}
-              </div>
-              <CardTitle className="flex items-start gap-2 text-xl leading-tight tracking-normal">
-                <BookOpen className="mt-0.5 h-5 w-5 shrink-0" />
-                <span className="break-words">{lecture.title || 'Untitled Lecture'}</span>
-              </CardTitle>
-              <CardDescription>
-                Generated lecture from your video
-              </CardDescription>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleEdit}
-              >
-                <Edit2 className="h-4 w-4 mr-2" />
-                Edit
-              </Button>
-            </div>
+      <Card className="lecture-shell overflow-visible">
+        <CardHeader className="lecture-cover">
+          <div className="flex items-start justify-between gap-4">
+            <div className="lecture-eyebrow"><span className="h-2 w-2 rounded-full bg-orange-500" /> YOUR LEARNING CHAPTER</div>
+            <Button variant="ghost" size="sm" onClick={handleEdit} className="lecture-edit-button">
+              <Edit2 className="h-3.5 w-3.5" /> Edit
+            </Button>
+          </div>
+          <h1 className="lecture-title">{lecture.title || 'Untitled Lecture'}</h1>
+          <CardDescription className="lecture-deck">Explore the ideas. Understand the details. Make them yours.</CardDescription>
+          <div className="lecture-meta">
+            <span><Clock className="h-3.5 w-3.5" /> {readingMinutes} min read</span>
+            {chapterCount > 0 && <span><BookOpen className="h-3.5 w-3.5" /> {chapterCount} chapters</span>}
+            <span><AlignLeft className="h-3.5 w-3.5" /> {wordCount.toLocaleString()} words</span>
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          {summaryText && (
-            <div ref={summaryRef} className="border-b bg-background px-5 py-5 md:px-6">
-              <div className="mb-3 flex items-center gap-2 text-sm font-semibold tracking-normal">
-                <ListChecks className="h-4 w-4 text-primary" />
-                Key takeaways
-              </div>
-              <RichTextBlock
-                text={summaryText}
-                dense
-                highlightQuery={summaryHighlightQuery}
-              />
+          <Tabs value={activeTab} onValueChange={changeTab} className="w-full">
+            <div ref={tabsRef} className="lecture-tabs-wrap">
+              <TabsList className="lecture-tabs grid w-full grid-cols-3">
+                <TabsTrigger value="content" className="gap-2"><BookOpen className="h-4 w-4" /> Full lecture</TabsTrigger>
+                <TabsTrigger value="summary" className="gap-2"><FileText className="h-4 w-4" /> Study brief</TabsTrigger>
+                <TabsTrigger value="ask" className="gap-2"><MessageCircle className="h-4 w-4" /> Ask a question</TabsTrigger>
+              </TabsList>
             </div>
-          )}
-
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full p-5 md:p-6">
-            <TabsList className="grid w-full grid-cols-3">
-              <TabsTrigger value="content" className="flex items-center gap-2">
-                <BookOpen className="h-4 w-4" />
-                Lecture
-              </TabsTrigger>
-              <TabsTrigger value="summary" className="flex items-center gap-2">
-                <FileText className="h-4 w-4" />
-                Summary
-              </TabsTrigger>
-              <TabsTrigger value="ask" className="flex items-center gap-2">
-                <MessageCircle className="h-4 w-4" />
-                Ask
-              </TabsTrigger>
-            </TabsList>
-            
-            <TabsContent value="content" className="mt-4">
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]">
-                <div className="min-w-0">
-                  {lectureHeadings.length > 0 && (
-                    <div className="mb-3 space-y-3 rounded-md border bg-muted/20 p-3 lg:hidden">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="text-sm font-medium">Contents</div>
-                        <div className="text-xs text-muted-foreground">{readingProgress}% read</div>
-                      </div>
-                      <Progress value={readingProgress} className="h-1.5" />
-                      <div className="flex gap-2 overflow-x-auto pb-1">
-                        {lectureHeadings.map((heading) => (
-                          <Button
-                            key={heading.id}
-                            type="button"
-                            variant={activeHeadingId === heading.id ? 'default' : 'outline'}
-                            size="sm"
-                            onClick={() => handleHeadingClick(heading.id)}
-                            className="h-auto shrink-0 whitespace-nowrap"
-                          >
-                            {heading.text}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedLectureText && (
-                    <div className="mb-3 flex items-center justify-between gap-3 rounded-md border bg-muted/30 px-4 py-3">
-                      <div className="min-w-0 text-sm text-muted-foreground">
-                        <span className="line-clamp-1">{selectedLectureText}</span>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={handleExplainSelection}
-                        disabled={isAsking}
-                        className="shrink-0"
-                      >
-                        <HelpCircle className="h-4 w-4" />
-                        I don't understand this part
-                      </Button>
-                    </div>
-                  )}
-                  <div ref={lectureScrollAreaRef}>
-                    <ScrollArea
-                      className="h-[560px] w-full rounded-md border bg-background"
-                    >
-                      <div
-                        ref={lectureContentRef}
-                        className="px-5 py-5 md:px-6"
-                        onKeyUp={updateSelectedLectureText}
-                        onMouseUp={updateSelectedLectureText}
-                      >
-                        <RichTextBlock
-                          text={lecture.content}
-                          headingIdPrefix={LECTURE_HEADING_PREFIX}
-                          highlightQuery={contentHighlightQuery}
-                        />
-                      </div>
-                    </ScrollArea>
-                  </div>
-                </div>
-
+            <TabsContent value="content" className="m-0">
+              <div className={`lecture-reading-layout ${lectureHeadings.length ? 'has-contents' : ''}`}>
                 {lectureHeadings.length > 0 && (
-                  <aside className="hidden lg:block">
-                    <div className="sticky top-24 rounded-md border bg-muted/20 p-4">
-                      <div className="mb-3 flex items-center justify-between gap-3">
-                        <div>
-                          <h3 className="text-sm font-semibold">Contents</h3>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {lectureHeadings.length} section{lectureHeadings.length !== 1 ? 's' : ''}
-                          </p>
-                        </div>
-                        <Badge variant="secondary" className="rounded-md">
-                          {readingProgress}%
-                        </Badge>
+                  <aside className="lecture-contents">
+                    <div className="lecture-contents-sticky">
+                      <div className="mb-4 flex items-center justify-between gap-2">
+                        <h3 className="lecture-eyebrow">ON THIS PAGE</h3>
+                        <span className="lecture-reading-percent text-xs tabular-nums text-muted-foreground">{readingProgress}%</span>
                       </div>
-                      <Progress value={readingProgress} className="mb-4 h-1.5" />
-                      <nav className="max-h-[440px] space-y-1 overflow-y-auto pr-1">
+                      <Progress value={readingProgress} aria-label="Reading progress" aria-valuenow={readingProgress} className="lecture-progress mb-2 h-1" />
+                      <p className="lecture-reading-remaining mb-4 text-xs tabular-nums text-muted-foreground">{100 - readingProgress}% left to read</p>
+                      <nav ref={contentsNavRef} aria-label="Lecture contents" className="lecture-contents-links">
                         {lectureHeadings.map((heading) => (
-                          <button
-                            key={heading.id}
-                            type="button"
-                            onClick={() => handleHeadingClick(heading.id)}
-                            aria-current={activeHeadingId === heading.id ? 'true' : undefined}
-                            className={`block w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
-                              activeHeadingId === heading.id
-                                ? 'bg-primary/10 text-primary'
-                                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                            } ${heading.level === 3 ? 'pl-6 text-xs' : ''}`}
-                          >
-                            <span className="line-clamp-2">{heading.text}</span>
+                          <button key={heading.id} type="button" onClick={() => handleHeadingClick(heading.id)}
+                            aria-current={activeHeadingId === heading.id ? 'location' : undefined}
+                            className={`lecture-contents-link ${heading.level > 2 ? 'is-subheading' : ''}`}>
+                            <span aria-hidden="true" className="lecture-contents-number">{heading.chapter ? String(heading.chapter).padStart(2, '0') : '—'}</span>
+                            <span>{heading.text}</span>
                           </button>
                         ))}
                       </nav>
+                      {summaryText && <button type="button" className="lecture-brief-link" onClick={() => changeTab('summary')}>
+                        <ListChecks className="h-4 w-4 shrink-0" /><span>Review the study brief<small>{summaryMinutes} min refresher</small></span><ArrowUpRight className="h-4 w-4 shrink-0" />
+                      </button>}
                     </div>
                   </aside>
                 )}
-              </div>
-            </TabsContent>
-            
-            <TabsContent value="summary" className="mt-4">
-              <ScrollArea className="h-[360px] w-full rounded-md border bg-muted/20">
-                <div className="px-5 py-5 md:px-6">
-                  <RichTextBlock text={summaryText} emptyText="No summary available" dense />
+                <div className="min-w-0">
+                  <article ref={setLectureContent} className="lecture-article" aria-label="Full lecture"
+                    onKeyUp={updateSelectedLectureText} onMouseUp={updateSelectedLectureText}>
+                    <RichTextBlock text={lecture.content} className="lecture-prose" headingIdPrefix={LECTURE_HEADING_PREFIX} highlightQuery={contentHighlightQuery} />
+                    <div className="lecture-endnote"><span /> END OF CHAPTER <span /></div>
+                    <div className="flex flex-wrap justify-between gap-3 border-t pt-5">
+                      <Button variant="outline" onClick={() => changeTab('summary')}><FileText className="h-4 w-4" /> Review the study brief</Button>
+                      <Button variant="ghost" onClick={() => changeTab('ask')}><MessageCircle className="h-4 w-4" /> Discuss this lecture <ArrowUpRight className="h-4 w-4" /></Button>
+                    </div>
+                  </article>
                 </div>
-              </ScrollArea>
+              </div>
+              {selectedLectureText && <div className="lecture-selection-toolbar">
+                <span className="hidden min-w-0 truncate text-sm sm:block">{selectedLectureText}</span>
+                <Button size="sm" onClick={handleExplainSelection} disabled={isAsking} className="shrink-0"><HelpCircle className="h-4 w-4" /> Explain this passage</Button>
+                <Button variant="ghost" size="icon" aria-label="Dismiss selection" onClick={() => setSelectedLectureText('')}><X className="h-4 w-4" /></Button>
+              </div>}
             </TabsContent>
-
-            <TabsContent value="ask" className="mt-4">
+            <TabsContent value="summary" className="m-0">
+              <section ref={summaryRef} className="lecture-summary" aria-label="Study brief">
+                <div className="lecture-summary-heading">
+                  <div><p className="lecture-eyebrow">THE BIG PICTURE</p><h2>Your study brief</h2><p>The essential ideas, their connections, and what to take away.</p></div>
+                  <span className="lecture-summary-time"><Clock className="h-4 w-4" /> {summaryMinutes} min read</span>
+                </div>
+                <RichTextBlock text={summaryText} emptyText="No study brief available yet" className="summary-prose" highlightQuery={summaryHighlightQuery} />
+                <Button variant="outline" className="mt-8" onClick={() => changeTab('content')}><BookOpen className="h-4 w-4" /> Back to the full lecture</Button>
+              </section>
+            </TabsContent>
+            <TabsContent value="ask" className="m-0 p-5 md:p-8">
               <div className="space-y-3">
                 <ScrollArea className="h-[420px] w-full rounded-md border bg-background">
                   <div className="flex min-h-[420px] flex-col gap-3 p-4">
@@ -650,7 +579,7 @@ export function LectureView({
 
       {/* Edit Dialog */}
       <Dialog open={isEditing} onOpenChange={setIsEditing}>
-        <DialogContent className="max-w-4xl max-h-[90vh]">
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Edit Lecture</DialogTitle>
             <DialogDescription>
@@ -692,6 +621,7 @@ export function LectureView({
             </div>
           </div>
           
+          {saveError && <Alert variant="destructive"><AlertDescription>{saveError}</AlertDescription></Alert>}
           <DialogFooter>
             <Button variant="outline" onClick={handleCancel}>
               <X className="h-4 w-4 mr-2" />
